@@ -22,16 +22,56 @@ type Room = {
 };
 
 type Point = { x: number; y: number };
+type WallType = "exterior" | "interior";
+
+type WallNode = {
+  id: string;
+  x: number;
+  y: number;
+};
+
+type Wall = {
+  id: string;
+  startNodeId: string;
+  endNodeId: string;
+  type: WallType;
+  thickness: number;
+};
+
+type DocumentState = {
+  rooms: Room[];
+  nodes: WallNode[];
+  walls: Wall[];
+};
 
 const MIN_SIZE = 20;
 
+function makeId(prefix: string) {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function cloneDocument(document: DocumentState): DocumentState {
+  return {
+    rooms: document.rooms.map((room) => ({ ...room })),
+    nodes: document.nodes.map((node) => ({ ...node })),
+    walls: document.walls.map((wall) => ({ ...wall })),
+  };
+}
+
 export default function App() {
   const [rooms, setRooms] = useState<Room[]>([]);
+  const [nodes, setNodes] = useState<WallNode[]>([]);
+  const [walls, setWalls] = useState<Wall[]>([]);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
-  const [tool, setTool] = useState<"select" | "room">("select");
+  const [selectedWallIds, setSelectedWallIds] = useState<string[]>([]);
+  const [tool, setTool] = useState<"select" | "room" | "wall">("select");
   const [roomName] = useState("新しい部屋");
+  const [wallType, setWallType] = useState<WallType>("exterior");
+  const [wallThickness, setWallThickness] = useState(16);
 
   const [drawing, setDrawing] = useState<Room | null>(null);
+  const [wallPoints, setWallPoints] = useState<Point[]>([]);
+  const [wallPointer, setWallPointer] = useState<Point | null>(null);
   const [marquee, setMarquee] = useState<{
     x: number;
     y: number;
@@ -44,134 +84,155 @@ export default function App() {
   const groupRefs = useRef<Record<number, Konva.Group | null>>({});
   const transformerRef = useRef<Konva.Transformer>(null);
 
-  const roomsRef = useRef(rooms);
+  const documentRef = useRef<DocumentState>({
+    rooms: [],
+    nodes: [],
+    walls: [],
+  });
   const selectedRef = useRef(selectedIds);
+  const selectedWallRef = useRef(selectedWallIds);
 
   const drawStartRef = useRef<Point | null>(null);
   const marqueeStartRef = useRef<Point | null>(null);
   const additiveMarqueeRef = useRef(false);
-
   const dragOriginsRef = useRef<Record<number, Point>>({});
   const clipboardRef = useRef<Room[]>([]);
+  const undoRef = useRef<DocumentState[]>([]);
+  const redoRef = useRef<DocumentState[]>([]);
 
-  const undoRef = useRef<Room[][]>([]);
-  const redoRef = useRef<Room[][]>([]);
+  function applyDocument(next: DocumentState) {
+    const copy = cloneDocument(next);
+    documentRef.current = copy;
+    setRooms(copy.rooms);
+    setNodes(copy.nodes);
+    setWalls(copy.walls);
+  }
 
-  useEffect(() => {
-    roomsRef.current = rooms;
-  }, [rooms]);
-
-  useEffect(() => {
-    selectedRef.current = selectedIds;
-  }, [selectedIds]);
+  function commit(next: DocumentState) {
+    undoRef.current.push(cloneDocument(documentRef.current));
+    if (undoRef.current.length > 100) undoRef.current.shift();
+    redoRef.current = [];
+    applyDocument(next);
+  }
 
   function select(ids: number[]) {
     const unique = [...new Set(ids)];
     selectedRef.current = unique;
     setSelectedIds(unique);
+    selectedWallRef.current = [];
+    setSelectedWallIds([]);
   }
 
-  function commit(next: Room[]) {
-    undoRef.current.push(
-      roomsRef.current.map((room) => ({ ...room }))
-    );
-
-    if (undoRef.current.length > 100) {
-      undoRef.current.shift();
-    }
-
-    redoRef.current = [];
-    roomsRef.current = next;
-    setRooms(next);
+  function selectWalls(ids: string[]) {
+    const unique = [...new Set(ids)];
+    selectedWallRef.current = unique;
+    setSelectedWallIds(unique);
+    selectedRef.current = [];
+    setSelectedIds([]);
   }
 
   function updateRoom(id: number, changes: Partial<Room>) {
-    commit(
-      roomsRef.current.map((room) =>
+    const current = documentRef.current;
+    commit({
+      ...current,
+      rooms: current.rooms.map((room) =>
         room.id === id ? { ...room, ...changes } : room
-      )
-    );
+      ),
+    });
+  }
+
+  function updateWall(id: string, changes: Partial<Wall>) {
+    const current = documentRef.current;
+    commit({
+      ...current,
+      walls: current.walls.map((wall) =>
+        wall.id === id ? { ...wall, ...changes } : wall
+      ),
+    });
   }
 
   function undo() {
     const previous = undoRef.current.pop();
     if (!previous) return;
-
-    redoRef.current.push(
-      roomsRef.current.map((room) => ({ ...room }))
+    redoRef.current.push(cloneDocument(documentRef.current));
+    applyDocument(previous);
+    const validWallIds = selectedWallRef.current.filter((id) =>
+      previous.walls.some((wall) => wall.id === id)
     );
-
-    roomsRef.current = previous;
-    setRooms(previous);
-
-    select(
-      selectedRef.current.filter((id) =>
-        previous.some((room) => room.id === id)
-      )
-    );
+    if (validWallIds.length > 0) {
+      selectWalls(validWallIds);
+    } else {
+      select(
+        selectedRef.current.filter((id) =>
+          previous.rooms.some((room) => room.id === id)
+        )
+      );
+    }
   }
 
   function redo() {
     const next = redoRef.current.pop();
     if (!next) return;
-
-    undoRef.current.push(
-      roomsRef.current.map((room) => ({ ...room }))
+    undoRef.current.push(cloneDocument(documentRef.current));
+    applyDocument(next);
+    const validWallIds = selectedWallRef.current.filter((id) =>
+      next.walls.some((wall) => wall.id === id)
     );
-
-    roomsRef.current = next;
-    setRooms(next);
-
-    select(
-      selectedRef.current.filter((id) =>
-        next.some((room) => room.id === id)
-      )
-    );
+    if (validWallIds.length > 0) {
+      selectWalls(validWallIds);
+    } else {
+      select(
+        selectedRef.current.filter((id) =>
+          next.rooms.some((room) => room.id === id)
+        )
+      );
+    }
   }
 
-  
-function deleteSelected() {
-  const ids = selectedRef.current;
-  if (ids.length === 0) return;
+  function deleteSelected() {
+    const roomIds = new Set(selectedRef.current);
+    const wallIds = new Set(selectedWallRef.current);
+    if (roomIds.size === 0 && wallIds.size === 0) return;
 
-  const deleting = new Set(ids);
+    const current = documentRef.current;
+    const nextWalls = current.walls.filter((wall) => !wallIds.has(wall.id));
+    const usedNodeIds = new Set<string>();
+    nextWalls.forEach((wall) => {
+      usedNodeIds.add(wall.startNodeId);
+      usedNodeIds.add(wall.endNodeId);
+    });
 
-  commit(
-    roomsRef.current.filter((room) => !deleting.has(room.id))
-  );
+    commit({
+      rooms: current.rooms.filter((room) => !roomIds.has(room.id)),
+      walls: nextWalls,
+      nodes: current.nodes.filter((node) => usedNodeIds.has(node.id)),
+    });
+    select([]);
+    selectWalls([]);
+  }
 
-  select([]);
-}
-
-function moveSelected(dx: number, dy: number) {
-  const ids = selectedRef.current;
-
-  if (ids.length === 0) return;
-
-  const selectedSet = new Set(ids);
-
-  const next = roomsRef.current.map((room) => {
-    if (!selectedSet.has(room.id)) return room;
-
-    return {
-      ...room,
-      x: room.x + dx,
-      y: room.y + dy,
-    };
-  });
-
-  commit(next);
-}
+  function moveSelected(dx: number, dy: number) {
+    const ids = new Set(selectedRef.current);
+    if (ids.size === 0) return;
+    const current = documentRef.current;
+    commit({
+      ...current,
+      rooms: current.rooms.map((room) =>
+        ids.has(room.id)
+          ? { ...room, x: room.x + dx, y: room.y + dy }
+          : room
+      ),
+    });
+  }
 
   function copySelected() {
-    clipboardRef.current = roomsRef.current
+    clipboardRef.current = documentRef.current.rooms
       .filter((room) => selectedRef.current.includes(room.id))
       .map((room) => ({ ...room }));
   }
 
   function pasteSelected() {
     if (clipboardRef.current.length === 0) return;
-
     const copies = clipboardRef.current.map((room) => ({
       ...room,
       id: Date.now() + Math.floor(Math.random() * 1000000),
@@ -179,22 +240,55 @@ function moveSelected(dx: number, dy: number) {
       y: room.y + 25,
       name: `${room.name} のコピー`,
     }));
-
-    commit([...roomsRef.current, ...copies]);
+    const current = documentRef.current;
+    commit({ ...current, rooms: [...current.rooms, ...copies] });
     select(copies.map((room) => room.id));
-
     clipboardRef.current = copies.map((room) => ({ ...room }));
+  }
+
+  function finishWallDrawing() {
+    if (wallPoints.length < 2) {
+      setWallPoints([]);
+      setWallPointer(null);
+      return;
+    }
+
+    const newNodes: WallNode[] = wallPoints.map((point) => ({
+      id: makeId("node"),
+      x: point.x,
+      y: point.y,
+    }));
+
+    const newWalls: Wall[] = [];
+    for (let i = 0; i < newNodes.length - 1; i += 1) {
+      newWalls.push({
+        id: makeId("wall"),
+        startNodeId: newNodes[i].id,
+        endNodeId: newNodes[i + 1].id,
+        type: wallType,
+        thickness: wallThickness,
+      });
+    }
+
+    const current = documentRef.current;
+    commit({
+      ...current,
+      nodes: [...current.nodes, ...newNodes],
+      walls: [...current.walls, ...newWalls],
+    });
+    selectWalls(newWalls.map((wall) => wall.id));
+    setWallPoints([]);
+    setWallPointer(null);
+    setTool("select");
   }
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       const target = event.target as HTMLElement | null;
-
       const typing =
         target instanceof HTMLInputElement ||
         target instanceof HTMLTextAreaElement ||
         target?.isContentEditable;
-
       if (typing) return;
 
       const key = event.key.toLowerCase();
@@ -205,80 +299,70 @@ function moveSelected(dx: number, dy: number) {
         event.shiftKey ? redo() : undo();
         return;
       }
-
       if (command && key === "y") {
         event.preventDefault();
         redo();
         return;
       }
-
       if (command && key === "c") {
         event.preventDefault();
         copySelected();
         return;
       }
-
       if (command && key === "v") {
         event.preventDefault();
         pasteSelected();
         return;
       }
-
+      if (key === "enter" && tool === "wall") {
+        event.preventDefault();
+        finishWallDrawing();
+        return;
+      }
       if (key === "delete" || key === "backspace") {
         event.preventDefault();
         deleteSelected();
         return;
       }
-
-     
-if (
-  key === "arrowleft" ||
-  key === "arrowright" ||
-  key === "arrowup" ||
-  key === "arrowdown"
-) {
-  if (selectedRef.current.length === 0) return;
-
-  event.preventDefault();
-
-  const step = event.shiftKey ? 10 : 1;
-
-  if (key === "arrowleft") {
-    moveSelected(-step, 0);
-  } else if (key === "arrowright") {
-    moveSelected(step, 0);
-  } else if (key === "arrowup") {
-    moveSelected(0, -step);
-  } else if (key === "arrowdown") {
-    moveSelected(0, step);
-  }
-
-  return;
-}
- if (key === "escape") {
+      if (
+        key === "arrowleft" ||
+        key === "arrowright" ||
+        key === "arrowup" ||
+        key === "arrowdown"
+      ) {
+        if (selectedRef.current.length === 0) return;
+        event.preventDefault();
+        const step = event.shiftKey ? 10 : 1;
+        if (key === "arrowleft") moveSelected(-step, 0);
+        else if (key === "arrowright") moveSelected(step, 0);
+        else if (key === "arrowup") moveSelected(0, -step);
+        else moveSelected(0, step);
+        return;
+      }
+      if (key === "escape") {
         select([]);
+        selectWalls([]);
         setMarquee(null);
         setDrawing(null);
+        setWallPoints([]);
+        setWallPointer(null);
+        drawStartRef.current = null;
+        marqueeStartRef.current = null;
         setTool("select");
       }
     }
 
     window.addEventListener("keydown", handleKeyDown, true);
-
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown, true);
-    };
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
   });
 
   useEffect(() => {
     const transformer = transformerRef.current;
     if (!transformer) return;
-
-    const nodes = selectedIds
+    const nodesForTransform = selectedIds
       .map((id) => groupRefs.current[id])
       .filter((node): node is Konva.Group => Boolean(node));
-
-    transformer.nodes(nodes);
+    transformer.nodes(nodesForTransform);
     transformer.getLayer()?.batchDraw();
   }, [selectedIds, rooms]);
 
@@ -289,14 +373,20 @@ if (
   function handleStageDown(e: any) {
     const stage = e.target.getStage();
 
-    if (tool === "room") {
+    if (tool === "wall") {
       if (e.target !== stage) return;
-
       const pos = getPointer(e);
       if (!pos) return;
+      setWallPoints((current) => [...current, pos]);
+      setWallPointer(pos);
+      return;
+    }
 
+    if (tool === "room") {
+      if (e.target !== stage) return;
+      const pos = getPointer(e);
+      if (!pos) return;
       drawStartRef.current = pos;
-
       setDrawing({
         id: -1,
         x: pos.x,
@@ -305,36 +395,33 @@ if (
         height: 0,
         name: roomName,
       });
-
       return;
     }
 
     if (e.target !== stage) return;
-
     const pos = getPointer(e);
     if (!pos) return;
-
     marqueeStartRef.current = pos;
     additiveMarqueeRef.current = Boolean(e.evt.shiftKey);
-
-    if (!e.evt.shiftKey) select([]);
-
-    setMarquee({
-      x: pos.x,
-      y: pos.y,
-      width: 0,
-      height: 0,
-    });
+    if (!e.evt.shiftKey) {
+      select([]);
+      selectWalls([]);
+    }
+    setMarquee({ x: pos.x, y: pos.y, width: 0, height: 0 });
   }
 
   function handleStageMove(e: any) {
     const pos = getPointer(e);
     if (!pos) return;
 
+    if (tool === "wall") {
+      if (wallPoints.length > 0) setWallPointer(pos);
+      return;
+    }
+
     if (tool === "room" && drawing) {
       const start = drawStartRef.current;
       if (!start) return;
-
       setDrawing({
         id: -1,
         x: Math.min(start.x, pos.x),
@@ -343,13 +430,11 @@ if (
         height: Math.abs(pos.y - start.y),
         name: roomName,
       });
-
       return;
     }
 
     if (marqueeStartRef.current) {
       const start = marqueeStartRef.current;
-
       setMarquee({
         x: Math.min(start.x, pos.x),
         y: Math.min(start.y, pos.y),
@@ -361,19 +446,12 @@ if (
 
   function handleStageUp() {
     if (tool === "room" && drawing) {
-      if (
-        drawing.width >= MIN_SIZE &&
-        drawing.height >= MIN_SIZE
-      ) {
-        const room = {
-          ...drawing,
-          id: Date.now(),
-        };
-
-        commit([...roomsRef.current, room]);
+      if (drawing.width >= MIN_SIZE && drawing.height >= MIN_SIZE) {
+        const room = { ...drawing, id: Date.now() };
+        const current = documentRef.current;
+        commit({ ...current, rooms: [...current.rooms, room] });
         select([room.id]);
       }
-
       setDrawing(null);
       drawStartRef.current = null;
       setTool("select");
@@ -385,8 +463,7 @@ if (
       const top = marquee.y;
       const right = marquee.x + marquee.width;
       const bottom = marquee.y + marquee.height;
-
-      const hits = roomsRef.current
+      const hits = documentRef.current.rooms
         .filter(
           (room) =>
             room.x < right &&
@@ -395,117 +472,88 @@ if (
             room.y + room.height > top
         )
         .map((room) => room.id);
-
       if (additiveMarqueeRef.current) {
         select([...selectedRef.current, ...hits]);
       } else {
         select(hits);
       }
     }
-
     marqueeStartRef.current = null;
     additiveMarqueeRef.current = false;
     setMarquee(null);
   }
 
-  
-function handleRoomSelect(id: number, shift: boolean) {
-  const current = selectedRef.current;
-
-  // 複数選択中、選択済みの部屋をクリックした場合は
-  // 選択状態を維持する（まとめて移動するため）
-  if (!shift && current.includes(id) && current.length > 1) {
-    return;
+  function handleRoomSelect(id: number, shift: boolean) {
+    const current = selectedRef.current;
+    if (!shift && current.includes(id) && current.length > 1) return;
+    if (!shift) {
+      select([id]);
+      return;
+    }
+    if (current.includes(id)) select(current.filter((item) => item !== id));
+    else select([...current, id]);
   }
 
-  if (!shift) {
-    select([id]);
-    return;
+  function handleWallSelect(id: string, shift: boolean) {
+    const current = selectedWallRef.current;
+    if (!shift) {
+      selectWalls([id]);
+      return;
+    }
+    if (current.includes(id)) {
+      selectWalls(current.filter((item) => item !== id));
+    } else {
+      selectWalls([...current, id]);
+    }
   }
-
-  if (current.includes(id)) {
-    select(current.filter((item) => item !== id));
-  } else {
-    select([...current, id]);
-  }
-}
-
 
   function handleDragStart(id: number) {
     const movingIds = selectedRef.current.includes(id)
       ? selectedRef.current
       : [id];
-
-    if (!selectedRef.current.includes(id)) {
-      select([id]);
-    }
+    if (!selectedRef.current.includes(id)) select([id]);
 
     const origins: Record<number, Point> = {};
-
     movingIds.forEach((itemId) => {
       const node = groupRefs.current[itemId];
-      if (node) {
-        origins[itemId] = {
-          x: node.x(),
-          y: node.y(),
-        };
-      }
+      if (node) origins[itemId] = { x: node.x(), y: node.y() };
     });
-
     dragOriginsRef.current = origins;
   }
 
   function handleDragMove(id: number, node: Konva.Group) {
     const origin = dragOriginsRef.current[id];
     if (!origin) return;
-
     const dx = node.x() - origin.x;
     const dy = node.y() - origin.y;
-
     Object.entries(dragOriginsRef.current).forEach(([key, point]) => {
       const otherId = Number(key);
       if (otherId === id) return;
-
       const other = groupRefs.current[otherId];
-      if (other) {
-        other.position({
-          x: point.x + dx,
-          y: point.y + dy,
-        });
-      }
+      if (other) other.position({ x: point.x + dx, y: point.y + dy });
     });
-
     node.getLayer()?.batchDraw();
   }
 
   function handleDragEnd() {
     const origins = dragOriginsRef.current;
-
-    const next = roomsRef.current.map((room) => {
+    const current = documentRef.current;
+    const nextRooms = current.rooms.map((room) => {
       const node = groupRefs.current[room.id];
       if (!origins[room.id] || !node) return room;
-
-      return {
-        ...room,
-        x: node.x(),
-        y: node.y(),
-      };
+      return { ...room, x: node.x(), y: node.y() };
     });
-
     if (Object.keys(origins).length > 0) {
-      commit(next);
+      commit({ ...current, rooms: nextRooms });
     }
-
     dragOriginsRef.current = {};
   }
 
   function handleTransformEnd() {
-    const next = roomsRef.current.map((room) => {
+    const current = documentRef.current;
+    const nextRooms = current.rooms.map((room) => {
       const node = groupRefs.current[room.id];
-      if (!node || !selectedRef.current.includes(room.id)) {
-        return room;
-      }
-
+      if (!node || !selectedRef.current.includes(room.id)) return room;
       const updated = {
         ...room,
         x: node.x(),
@@ -513,28 +561,23 @@ function handleRoomSelect(id: number, shift: boolean) {
         width: Math.max(MIN_SIZE, room.width * node.scaleX()),
         height: Math.max(MIN_SIZE, room.height * node.scaleY()),
       };
-
       node.scaleX(1);
       node.scaleY(1);
-
       return updated;
     });
-
-    commit(next);
+    commit({ ...current, rooms: nextRooms });
   }
 
-  const selectedRooms = rooms.filter((room) =>
-    selectedIds.includes(room.id)
-  );
-
-  const selectedRoom =
-    selectedRooms.length === 1 ? selectedRooms[0] : null;
+  const selectedRooms = rooms.filter((room) => selectedIds.includes(room.id));
+  const selectedRoom = selectedRooms.length === 1 ? selectedRooms[0] : null;
+  const selectedWalls = walls.filter((wall) => selectedWallIds.includes(wall.id));
+  const selectedWall = selectedWalls.length === 1 ? selectedWalls[0] : null;
+  const nodeById = new Map(nodes.map((node) => [node.id, node]));
 
   return (
     <div className="app">
       <header className="topbar">
         <div className="logo">CoC Map Studio</div>
-
         <div className="top-actions">
           <button>新規</button>
           <button>開く</button>
@@ -549,35 +592,62 @@ function handleRoomSelect(id: number, shift: boolean) {
         >
           選択
         </button>
-
         <button
           className={tool === "room" ? "active" : ""}
           onClick={() => {
             select([]);
+            selectWalls([]);
             setTool("room");
           }}
         >
           ＋ 部屋
         </button>
+        <button
+          className={tool === "wall" ? "active" : ""}
+          onClick={() => {
+            select([]);
+            selectWalls([]);
+            setTool("wall");
+            setWallPoints([]);
+          }}
+        >
+          ／ 壁
+        </button>
 
-        <button disabled>壁</button>
+        {tool === "wall" && (
+          <>
+            <span className="wall-tool-label">壁種：</span>
+            <button
+              className={wallType === "exterior" ? "active" : ""}
+              onClick={() => setWallType("exterior")}
+            >
+              外壁
+            </button>
+            <button
+              className={wallType === "interior" ? "active" : ""}
+              onClick={() => setWallType("interior")}
+            >
+              内壁
+            </button>
+          </>
+        )}
+
         <button disabled>扉</button>
         <button disabled>窓</button>
         <button disabled>テキスト</button>
         <button disabled>パーツ</button>
-
         <span className="toolbar-help">
-          Shift＋クリック：複数選択　｜　ドラッグ：範囲選択
+          {tool === "wall"
+            ? "クリックで折れ点を追加　｜　Enter：確定　Esc：取消"
+            : "Shift＋クリック：複数選択　｜　ドラッグ：範囲選択"}
         </span>
       </nav>
 
       <main className="workspace">
         <aside className="sidebar">
           <h3>マップ構成</h3>
-
           <div className="tree-item">▾ マップ 1</div>
           <div className="tree-item indent">▾ 1階</div>
-
           {rooms.map((room, index) => (
             <button
               key={room.id}
@@ -600,7 +670,9 @@ function handleRoomSelect(id: number, shift: boolean) {
             <span>
               {tool === "room"
                 ? "部屋をドラッグして描画"
-                : `${selectedIds.length} 個選択中`}
+                : tool === "wall"
+                ? `${wallPoints.length} 点入力中`
+                : `${selectedIds.length + selectedWallIds.length} 個選択中`}
             </span>
           </div>
 
@@ -615,34 +687,23 @@ function handleRoomSelect(id: number, shift: boolean) {
               onTouchMove={handleStageMove}
               onTouchEnd={handleStageUp}
               style={{
-                cursor: tool === "room" ? "crosshair" : "default",
+                cursor: tool === "select" ? "default" : "crosshair",
               }}
             >
               <Layer>
                 {Array.from({ length: 60 }, (_, i) => (
                   <Line
                     key={`v${i}`}
-                    points={[
-                      i * 25,
-                      0,
-                      i * 25,
-                      stageSize.height,
-                    ]}
+                    points={[i * 25, 0, i * 25, stageSize.height]}
                     stroke="#e8e8e8"
                     strokeWidth={1}
                     listening={false}
                   />
                 ))}
-
                 {Array.from({ length: 40 }, (_, i) => (
                   <Line
                     key={`h${i}`}
-                    points={[
-                      0,
-                      i * 25,
-                      stageSize.width,
-                      i * 25,
-                    ]}
+                    points={[0, i * 25, stageSize.width, i * 25]}
                     stroke="#e8e8e8"
                     strokeWidth={1}
                     listening={false}
@@ -663,10 +724,7 @@ function handleRoomSelect(id: number, shift: boolean) {
                     }
                     onDragStart={() => handleDragStart(room.id)}
                     onDragMove={(e) =>
-                      handleDragMove(
-                        room.id,
-                        e.target as Konva.Group
-                      )
+                      handleDragMove(room.id, e.target as Konva.Group)
                     }
                     onDragEnd={handleDragEnd}
                   >
@@ -675,15 +733,10 @@ function handleRoomSelect(id: number, shift: boolean) {
                       height={room.height}
                       fill="#ffffff"
                       stroke={
-                        selectedIds.includes(room.id)
-                          ? "#277db5"
-                          : "#333333"
+                        selectedIds.includes(room.id) ? "#277db5" : "#333333"
                       }
-                      strokeWidth={
-                        selectedIds.includes(room.id) ? 3 : 2
-                      }
+                      strokeWidth={selectedIds.includes(room.id) ? 3 : 2}
                     />
-
                     <Text
                       x={0}
                       y={12}
@@ -697,6 +750,53 @@ function handleRoomSelect(id: number, shift: boolean) {
                   </Group>
                 ))}
 
+                {walls.map((wall) => {
+                  const start = nodeById.get(wall.startNodeId);
+                  const end = nodeById.get(wall.endNodeId);
+                  if (!start || !end) return null;
+                  const isSelected = selectedWallIds.includes(wall.id);
+                  return (
+                    <Line
+                      key={wall.id}
+                      points={[start.x, start.y, end.x, end.y]}
+                      stroke={
+                        isSelected
+                          ? "#277db5"
+                          : wall.type === "exterior"
+                          ? "#333333"
+                          : "#777777"
+                      }
+                      strokeWidth={isSelected ? wall.thickness + 4 : wall.thickness}
+                      lineCap="square"
+                      hitStrokeWidth={20}
+                      onMouseDown={(e) => {
+                        e.cancelBubble = true;
+                        handleWallSelect(wall.id, e.evt.shiftKey);
+                      }}
+                      onTap={(e) => {
+                        e.cancelBubble = true;
+                        handleWallSelect(wall.id, false);
+                      }}
+                    />
+                  );
+                })}
+
+                {tool === "wall" && wallPoints.length > 0 && (
+                  <Line
+                    points={[
+                      ...wallPoints.flatMap((point) => [point.x, point.y]),
+                      ...(wallPointer
+                        ? [wallPointer.x, wallPointer.y]
+                        : []),
+                    ]}
+                    stroke={wallType === "exterior" ? "#333333" : "#777777"}
+                    strokeWidth={wallThickness}
+                    dash={[8, 5]}
+                    lineCap="square"
+                    listening={false}
+                  />
+                )}
+
                 <Transformer
                   ref={transformerRef}
                   rotateEnabled={false}
@@ -706,8 +806,7 @@ function handleRoomSelect(id: number, shift: boolean) {
                   anchorStroke="#277db5"
                   anchorFill="#ffffff"
                   boundBoxFunc={(oldBox, newBox) =>
-                    newBox.width < MIN_SIZE ||
-                    newBox.height < MIN_SIZE
+                    newBox.width < MIN_SIZE || newBox.height < MIN_SIZE
                       ? oldBox
                       : newBox
                   }
@@ -727,7 +826,6 @@ function handleRoomSelect(id: number, shift: boolean) {
                     listening={false}
                   />
                 )}
-
                 {marquee && (
                   <Rect
                     {...marquee}
@@ -752,34 +850,25 @@ function handleRoomSelect(id: number, shift: boolean) {
               <input
                 value={selectedRoom.name}
                 onChange={(e) =>
-                  updateRoom(selectedRoom.id, {
-                    name: e.target.value,
-                  })
+                  updateRoom(selectedRoom.id, { name: e.target.value })
                 }
               />
-
               <label>位置 X</label>
               <input
                 type="number"
                 value={Math.round(selectedRoom.x)}
                 onChange={(e) =>
-                  updateRoom(selectedRoom.id, {
-                    x: Number(e.target.value),
-                  })
+                  updateRoom(selectedRoom.id, { x: Number(e.target.value) })
                 }
               />
-
               <label>位置 Y</label>
               <input
                 type="number"
                 value={Math.round(selectedRoom.y)}
                 onChange={(e) =>
-                  updateRoom(selectedRoom.id, {
-                    y: Number(e.target.value),
-                  })
+                  updateRoom(selectedRoom.id, { y: Number(e.target.value) })
                 }
               />
-
               <label>幅</label>
               <input
                 type="number"
@@ -790,7 +879,6 @@ function handleRoomSelect(id: number, shift: boolean) {
                   })
                 }
               />
-
               <label>高さ</label>
               <input
                 type="number"
@@ -801,27 +889,58 @@ function handleRoomSelect(id: number, shift: boolean) {
                   })
                 }
               />
-
-              <button
-                className="delete-button"
-                onClick={deleteSelected}
-              >
+              <button className="delete-button" onClick={deleteSelected}>
                 部屋を削除
               </button>
             </>
           ) : selectedRooms.length > 1 ? (
             <>
               <p>{selectedRooms.length} 個の部屋を選択中</p>
-
               <p className="hint">
                 選択した部屋はまとめて移動・サイズ変更できます。
               </p>
-
-              <button
-                className="delete-button"
-                onClick={deleteSelected}
-              >
+              <button className="delete-button" onClick={deleteSelected}>
                 選択した部屋を削除
+              </button>
+            </>
+          ) : selectedWall ? (
+            <>
+              <label>壁の種類</label>
+              <select
+                value={selectedWall.type}
+                onChange={(e) =>
+                  updateWall(selectedWall.id, {
+                    type: e.target.value as WallType,
+                  })
+                }
+              >
+                <option value="exterior">外壁</option>
+                <option value="interior">内壁</option>
+              </select>
+              <label>壁の太さ</label>
+              <input
+                type="number"
+                min="1"
+                max="100"
+                value={selectedWall.thickness}
+                onChange={(e) =>
+                  updateWall(selectedWall.id, {
+                    thickness: Math.max(1, Math.min(100, Number(e.target.value))),
+                  })
+                }
+              />
+              <p className="hint">
+                現在は線の太さとして表示しています。壁の立体的な厚みや接続処理は次の段階で実装します。
+              </p>
+              <button className="delete-button" onClick={deleteSelected}>
+                壁を削除
+              </button>
+            </>
+          ) : selectedWalls.length > 1 ? (
+            <>
+              <p>{selectedWalls.length} 本の壁を選択中</p>
+              <button className="delete-button" onClick={deleteSelected}>
+                選択した壁を削除
               </button>
             </>
           ) : (
@@ -833,7 +952,7 @@ function handleRoomSelect(id: number, shift: boolean) {
       </main>
 
       <footer className="statusbar">
-        CoC Map Studio　｜　2D編集　｜　{rooms.length} 部屋
+        CoC Map Studio　｜　2D編集　｜　{rooms.length} 部屋　｜　{walls.length} 壁
        　｜　Ctrl+Z：元に戻す　Ctrl+Y：やり直し
       </footer>
     </div>
