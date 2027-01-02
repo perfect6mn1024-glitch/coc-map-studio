@@ -45,6 +45,7 @@ type DocumentState = {
 };
 
 const MIN_SIZE = 20;
+const WALL_SNAP_DISTANCE = 14;
 
 function makeId(prefix: string) {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
@@ -246,6 +247,22 @@ export default function App() {
     clipboardRef.current = copies.map((room) => ({ ...room }));
   }
 
+  function getSnappedPoint(point: Point): Point {
+    const currentNodes = documentRef.current.nodes;
+    let nearest: WallNode | null = null;
+    let nearestDistance = WALL_SNAP_DISTANCE;
+
+    for (const node of currentNodes) {
+      const distance = Math.hypot(point.x - node.x, point.y - node.y);
+      if (distance <= nearestDistance) {
+        nearest = node;
+        nearestDistance = distance;
+      }
+    }
+
+    return nearest ? { x: nearest.x, y: nearest.y } : point;
+  }
+
   function finishWallDrawing() {
     if (wallPoints.length < 2) {
       setWallPoints([]);
@@ -253,30 +270,45 @@ export default function App() {
       return;
     }
 
-    const newNodes: WallNode[] = wallPoints.map((point) => ({
-      id: makeId("node"),
-      x: point.x,
-      y: point.y,
-    }));
+    const current = documentRef.current;
+    const nextNodes = [...current.nodes];
+    const pointNodeIds: string[] = [];
+
+    for (const point of wallPoints) {
+      const existing = nextNodes.find(
+        (node) =>
+          Math.hypot(point.x - node.x, point.y - node.y) <= WALL_SNAP_DISTANCE
+      );
+      const node = existing ?? {
+        id: makeId("node"),
+        x: point.x,
+        y: point.y,
+      };
+      if (!existing) nextNodes.push(node);
+      if (pointNodeIds[pointNodeIds.length - 1] !== node.id) {
+        pointNodeIds.push(node.id);
+      }
+    }
 
     const newWalls: Wall[] = [];
-    for (let i = 0; i < newNodes.length - 1; i += 1) {
+    for (let i = 0; i < pointNodeIds.length - 1; i += 1) {
       newWalls.push({
         id: makeId("wall"),
-        startNodeId: newNodes[i].id,
-        endNodeId: newNodes[i + 1].id,
+        startNodeId: pointNodeIds[i],
+        endNodeId: pointNodeIds[i + 1],
         type: wallType,
         thickness: wallThickness,
       });
     }
 
-    const current = documentRef.current;
-    commit({
-      ...current,
-      nodes: [...current.nodes, ...newNodes],
-      walls: [...current.walls, ...newWalls],
-    });
-    selectWalls(newWalls.map((wall) => wall.id));
+    if (newWalls.length > 0) {
+      commit({
+        ...current,
+        nodes: nextNodes,
+        walls: [...current.walls, ...newWalls],
+      });
+      selectWalls(newWalls.map((wall) => wall.id));
+    }
     setWallPoints([]);
     setWallPointer(null);
     setTool("select");
@@ -377,8 +409,9 @@ export default function App() {
       if (e.target !== stage) return;
       const pos = getPointer(e);
       if (!pos) return;
-      setWallPoints((current) => [...current, pos]);
-      setWallPointer(pos);
+      const snapped = getSnappedPoint(pos);
+      setWallPoints((current) => [...current, snapped]);
+      setWallPointer(snapped);
       return;
     }
 
@@ -415,7 +448,7 @@ export default function App() {
     if (!pos) return;
 
     if (tool === "wall") {
-      if (wallPoints.length > 0) setWallPointer(pos);
+      if (wallPoints.length > 0) setWallPointer(getSnappedPoint(pos));
       return;
     }
 
@@ -638,7 +671,7 @@ export default function App() {
         <button disabled>パーツ</button>
         <span className="toolbar-help">
           {tool === "wall"
-            ? "クリックで折れ点を追加　｜　Enter：確定　Esc：取消"
+            ? "クリックで折れ点を追加　｜　既存の壁端に吸着　｜　Enter：確定　Esc：取消"
             : "Shift＋クリック：複数選択　｜　ドラッグ：範囲選択"}
         </span>
       </nav>
@@ -930,7 +963,7 @@ export default function App() {
                 }
               />
               <p className="hint">
-                現在は線の太さとして表示しています。壁の立体的な厚みや接続処理は次の段階で実装します。
+                壁の端点同士は自動的に接続されます。立体的な厚みや壁の途中への接続は今後の実装項目です。
               </p>
               <button className="delete-button" onClick={deleteSelected}>
                 壁を削除
